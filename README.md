@@ -1,2 +1,3 @@
 # mti-ai-labs
-Laboratory notebooks for AI course (Google Colab)
+
+AI course labs for Google Colab.
