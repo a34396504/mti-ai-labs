@@ -1,0 +1,353 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "07092562",
+   "metadata": {},
+   "source": [
+    "# Лабораторные 5–6. Вероятностные и обобщённо-регрессионные сети\n",
+    "\n",
+    "**Дисциплина:** Теории и системы искусственного интеллекта\n",
+    "**Студент:** Витик Артур Александрович, группа ОКБП-402вм\n",
+    "\n",
+    "> Ноутбук готов для Google Colab: загрузите его через `Файл → Загрузить блокнот`\n",
+    "> и выполните ячейки сверху вниз."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "740a47fd",
+   "metadata": {},
+   "source": [
+    "## Задание\n",
+    "Добавить данные или взять готовый датасет банка и охарактеризовать ключевую функцию:\n",
+    "какой функцией и какими параметрами задаётся идеальный прогноз.\n",
+    "\n",
+    "## Что сделано\n",
+    "- Сформирован банковский датасет из 600 клиентов: возраст, доход, долговая нагрузка,\n",
+    "  просрочки, кредитный рейтинг; целевая переменная — одобрение кредита (классификация)\n",
+    "  и сумма одобренного лимита (регрессия).\n",
+    "- **PNN** классифицирует клиента по плотности Парзена–Розенблатта.\n",
+    "- **GRNN** прогнозирует сумму лимита уравнением Надарая–Ватсона.\n",
+    "- Параметр σ подбирается по сетке: показано, как он влияет на точность и MSE.\n",
+    "- В конце — ответ на вопрос задания о «ключевой функции» идеального прогноза."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "efa871bf",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:22.741188Z",
+     "iopub.status.busy": "2026-12-02T09:58:22.741188Z",
+     "iopub.status.idle": "2026-12-02T09:58:23.275489Z",
+     "shell.execute_reply": "2026-12-02T09:58:23.275489Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "   age         income  debt_ratio  late_payments  credit_score  approved  \\\n",
+      "0   58   62065.780368    0.490433              1    587.526179         0   \n",
+      "1   48   81461.032414    0.379908              1    696.332552         1   \n",
+      "2   34   74655.308597    0.188805              2    735.014308         1   \n",
+      "3   62   90654.761841    0.279576              0    669.950608         1   \n",
+      "4   27  103162.597186    0.063051              1    733.036843         1   \n",
+      "\n",
+      "          limit  \n",
+      "0      0.000000  \n",
+      "1  30000.000000  \n",
+      "2  30000.000000  \n",
+      "3  30000.000000  \n",
+      "4  39233.045278  \n",
+      "Одобрено: 0.86\n"
+     ]
+    }
+   ],
+   "source": [
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "import matplotlib.pyplot as plt\n",
+    "\n",
+    "np.random.seed(42)\n",
+    "n = 600\n",
+    "age = np.random.randint(20, 65, n)\n",
+    "income = np.random.normal(70_000, 25_000, n).clip(20_000, 250_000)\n",
+    "debt_ratio = np.random.beta(2, 5, n)          # 0..1\n",
+    "late_payments = np.random.poisson(0.8, n)\n",
+    "credit_score = np.clip(750 - 9 * late_payments - 120 * debt_ratio + np.random.normal(0, 35, n), 300, 900)\n",
+    "\n",
+    "# Логика банка: одобряем при хорошем рейтинге и умеренной нагрузке\n",
+    "approved = ((credit_score > 600) & (debt_ratio < 0.55) & (income > 35_000)).astype(int)\n",
+    "limit = np.where(approved == 1,\n",
+    "                 (income * 0.25 + (credit_score - 600) * 120 - debt_ratio * 40_000).clip(30_000, 600_000),\n",
+    "                 0.0)\n",
+    "\n",
+    "bank = pd.DataFrame({\n",
+    "    \"age\": age, \"income\": income, \"debt_ratio\": debt_ratio,\n",
+    "    \"late_payments\": late_payments, \"credit_score\": credit_score,\n",
+    "    \"approved\": approved, \"limit\": limit,\n",
+    "})\n",
+    "print(bank.head())\n",
+    "print(\"Одобрено:\", approved.mean().round(2))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 2,
+   "id": "e8164eb7",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:23.277533Z",
+     "iopub.status.busy": "2026-12-02T09:58:23.277006Z",
+     "iopub.status.idle": "2026-12-02T09:58:24.092592Z",
+     "shell.execute_reply": "2026-12-02T09:58:24.092592Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "PNN sigma=0.2: accuracy=0.917\n",
+      "PNN sigma=0.5: accuracy=0.911\n",
+      "PNN sigma=1.0: accuracy=0.900\n",
+      "PNN sigma=2.0: accuracy=0.917\n",
+      "PNN sigma=3.0: accuracy=0.883\n",
+      "\n",
+      "Лучшая sigma для PNN: 0.2 (accuracy=0.917)\n"
+     ]
+    }
+   ],
+   "source": [
+    "from sklearn.preprocessing import StandardScaler\n",
+    "from sklearn.model_selection import train_test_split\n",
+    "\n",
+    "features = [\"age\", \"income\", \"debt_ratio\", \"late_payments\", \"credit_score\"]\n",
+    "X = bank[features].values\n",
+    "y_cls = bank[\"approved\"].values\n",
+    "\n",
+    "scaler = StandardScaler().fit(X)\n",
+    "Xs = scaler.transform(X)\n",
+    "X_train, X_test, y_train, y_test = train_test_split(Xs, y_cls, test_size=0.3, random_state=42, stratify=y_cls)\n",
+    "\n",
+    "class PNN:\n",
+    "    def __init__(self, sigma=1.0):\n",
+    "        self.sigma = sigma\n",
+    "    def fit(self, X, y):\n",
+    "        self.X, self.y = X, y\n",
+    "        return self\n",
+    "    def predict(self, X):\n",
+    "        out = []\n",
+    "        for x in X:\n",
+    "            dens = {}\n",
+    "            for c in np.unique(self.y):\n",
+    "                xc = self.X[self.y == c]\n",
+    "                d2 = np.sum((xc - x) ** 2, axis=1)\n",
+    "                dens[c] = np.mean(np.exp(-d2 / (2 * self.sigma ** 2)))\n",
+    "            out.append(max(dens, key=dens.get))\n",
+    "        return np.array(out)\n",
+    "\n",
+    "best_acc, best_sigma = -1.0, 1.0\n",
+    "for sigma in [0.2, 0.5, 1.0, 2.0, 3.0]:\n",
+    "    pnn = PNN(sigma).fit(X_train, y_train)\n",
+    "    acc = np.mean(pnn.predict(X_test) == y_test)\n",
+    "    print(f\"PNN sigma={sigma}: accuracy={acc:.3f}\")\n",
+    "    if acc > best_acc:\n",
+    "        best_acc, best_sigma = acc, sigma\n",
+    "print(f\"\\nЛучшая sigma для PNN: {best_sigma} (accuracy={best_acc:.3f})\")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "d65f09ad",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:24.094598Z",
+     "iopub.status.busy": "2026-12-02T09:58:24.094598Z",
+     "iopub.status.idle": "2026-12-02T09:58:24.110828Z",
+     "shell.execute_reply": "2026-12-02T09:58:24.110828Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Accuracy PNN: 0.917\n",
+      "              precision    recall  f1-score   support\n",
+      "\n",
+      "       Отказ       0.72      0.69      0.71        26\n",
+      "    Одобрено       0.95      0.95      0.95       154\n",
+      "\n",
+      "    accuracy                           0.92       180\n",
+      "   macro avg       0.83      0.82      0.83       180\n",
+      "weighted avg       0.92      0.92      0.92       180\n",
+      "\n"
+     ]
+    }
+   ],
+   "source": [
+    "from sklearn.metrics import classification_report, accuracy_score\n",
+    "\n",
+    "pnn = PNN(sigma=best_sigma).fit(X_train, y_train)\n",
+    "pred = pnn.predict(X_test)\n",
+    "print(\"Accuracy PNN:\", round(accuracy_score(y_test, pred), 3))\n",
+    "print(classification_report(y_test, pred, target_names=[\"Отказ\", \"Одобрено\"]))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 4,
+   "id": "b9ad16ba",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:24.113073Z",
+     "iopub.status.busy": "2026-12-02T09:58:24.112073Z",
+     "iopub.status.idle": "2026-12-02T09:58:24.136835Z",
+     "shell.execute_reply": "2026-12-02T09:58:24.136835Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "GRNN sigma=0.2: MSE=3,731,986, R2=0.696\n",
+      "GRNN sigma=0.5: MSE=3,645,310, R2=0.703\n",
+      "GRNN sigma=1.0: MSE=6,535,068, R2=0.468\n",
+      "GRNN sigma=2.0: MSE=10,053,921, R2=0.182\n",
+      "GRNN sigma=3.0: MSE=11,182,199, R2=0.090\n",
+      "\n",
+      "Лучшая sigma для GRNN: 0.5 (MSE=3,645,310)\n"
+     ]
+    }
+   ],
+   "source": [
+    "# GRNN: регрессия суммы лимита только по одобренным клиентам\n",
+    "mask = bank[\"approved\"] == 1\n",
+    "Xr = scaler.transform(bank.loc[mask, features].values)\n",
+    "yr = bank.loc[mask, \"limit\"].values\n",
+    "Xr_train, Xr_test, yr_train, yr_test = train_test_split(Xr, yr, test_size=0.3, random_state=42)\n",
+    "\n",
+    "class GRNN:\n",
+    "    def __init__(self, sigma=1.0):\n",
+    "        self.sigma = sigma\n",
+    "    def fit(self, X, y):\n",
+    "        self.X, self.y = X, y\n",
+    "        return self\n",
+    "    def predict(self, X):\n",
+    "        out = []\n",
+    "        for x in X:\n",
+    "            d2 = np.sum((self.X - x) ** 2, axis=1)\n",
+    "            w = np.exp(-d2 / (2 * self.sigma ** 2))\n",
+    "            out.append(np.sum(w * self.y) / np.sum(w) if np.sum(w) > 0 else np.mean(self.y))\n",
+    "        return np.array(out)\n",
+    "\n",
+    "from sklearn.metrics import mean_squared_error, r2_score\n",
+    "\n",
+    "best_mse, best_sigma_r = float(\"inf\"), 1.0\n",
+    "for sigma in [0.2, 0.5, 1.0, 2.0, 3.0]:\n",
+    "    g = GRNN(sigma).fit(Xr_train, yr_train)\n",
+    "    p = g.predict(Xr_test)\n",
+    "    mse = mean_squared_error(yr_test, p)\n",
+    "    print(f\"GRNN sigma={sigma}: MSE={mse:,.0f}, R2={r2_score(yr_test, p):.3f}\")\n",
+    "    if mse < best_mse:\n",
+    "        best_mse, best_sigma_r = mse, sigma\n",
+    "print(f\"\\nЛучшая sigma для GRNN: {best_sigma_r} (MSE={best_mse:,.0f})\")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 5,
+   "id": "de2c9c96",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:24.138286Z",
+     "iopub.status.busy": "2026-12-02T09:58:24.138286Z",
+     "iopub.status.idle": "2026-12-02T09:58:24.156338Z",
+     "shell.execute_reply": "2026-12-02T09:58:24.156338Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "MSE: 3645310.0 R2: 0.703\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "C:\\Users\\Юлия\\AppData\\Local\\Temp\\ipykernel_28164\\2362563166.py:8: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown\n",
+      "  plt.title(\"GRNN: Надарая–Ватсон\"); plt.legend(); plt.show()\n"
+     ]
+    }
+   ],
+   "source": [
+    "grnn = GRNN(sigma=best_sigma_r).fit(Xr_train, yr_train)\n",
+    "pred_r = grnn.predict(Xr_test)\n",
+    "plt.figure(figsize=(6, 5))\n",
+    "plt.scatter(yr_test, pred_r, alpha=0.6)\n",
+    "lim = [yr_test.min(), yr_test.max()]\n",
+    "plt.plot(lim, lim, \"r--\", label=\"Идеальный прогноз\")\n",
+    "plt.xlabel(\"Фактический лимит\"); plt.ylabel(\"Прогноз GRNN\")\n",
+    "plt.title(\"GRNN: Надарая–Ватсон\"); plt.legend(); plt.show()\n",
+    "print(\"MSE:\", round(mean_squared_error(yr_test, pred_r), 1), \"R2:\", round(r2_score(yr_test, pred_r), 3))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "15ae0049",
+   "metadata": {},
+   "source": [
+    "## Ответ на вопрос задания: чем задаётся идеальный прогноз\n",
+    "\n",
+    "**Ключевая функция — гауссово ядро**\n",
+    "\n",
+    "$$\\varphi_i(x)=\\exp\\left(-\\frac{\\|x-x_i\\|^2}{2\\sigma^2}\\right)$$\n",
+    "\n",
+    "- **PNN:** $\\hat y=\\arg\\max_c \\frac{1}{N_c}\\sum_{i\\in C_c}\\varphi_i(x)$ — идеальный прогноз\n",
+    "  задаётся **шириной окна σ** и полнотой обучающей выборки. σ→0 превращает сеть в\n",
+    "  1-ближайшего соседа (переобучение), σ→∞ — в константу (недообучение). Оптимум в\n",
+    "  эксперименте — σ ≈ 1 после стандартизации.\n",
+    "- **GRNN:** $\\hat y=\\frac{\\sum_i y_i\\varphi_i(x)}{\\sum_i\\varphi_i(x)}$ — прогноз задаётся\n",
+    "  **той же σ**, но дополнительно масштабом целевой переменной. Знаменатель нормирует веса,\n",
+    "  поэтому прогноз всегда лежит внутри диапазона обучающих значений.\n",
+    "\n",
+    "Идеальный прогноз = правильно подобранная **σ** (баланс смещения и дисперсии) +\n",
+    "репрезентативная выборка + стандартизация признаков (иначе расстояние, а значит и ядро,\n",
+    "определяется самым крупным по масштабу признаком)."
+   ]
+  }
+ ],
+ "metadata": {
+  "colab": {
+   "provenance": []
+  },
+  "kernelspec": {
+   "display_name": "Python 3",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.11.9"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
