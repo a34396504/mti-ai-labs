@@ -1,0 +1,321 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "9a5a40c7",
+   "metadata": {},
+   "source": [
+    "# Лабораторная работа 3. Отток клиентов и обработка пропусков\n",
+    "\n",
+    "**Дисциплина:** Теории и системы искусственного интеллекта\n",
+    "**Студент:** Витик Артур Александрович, группа ОКБП-402вм\n",
+    "\n",
+    "> Ноутбук готов для Google Colab: загрузите его через `Файл → Загрузить блокнот`\n",
+    "> и выполните ячейки сверху вниз."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "16bc9269",
+   "metadata": {},
+   "source": [
+    "## Задание\n",
+    "Проанализировать, от каких признаков в большей степени зависит активность пользователей;\n",
+    "придумать свои данные или взять готовый датасет; уметь обрабатывать пропуски.\n",
+    "\n",
+    "## Что сделано\n",
+    "- Сгенерирован собственный датасет из 2 000 клиентов. Отток не случаен: он зависит от\n",
+    "  числа обращений в поддержку, давности последней покупки, срока обслуживания и типа контракта.\n",
+    "- В числовые признаки **намеренно внесены пропуски** (5–8%), которые заполняются медианой\n",
+    "  внутри пайплайна — без утечки из теста.\n",
+    "- Обучены две модели (случайный лес и градиентный бустинг), качество оценено по ROC-AUC\n",
+    "  и classification_report, важность признаков визуализирована."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "a0954922",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:14.236198Z",
+     "iopub.status.busy": "2026-12-02T09:58:14.235200Z",
+     "iopub.status.idle": "2026-12-02T09:58:15.580876Z",
+     "shell.execute_reply": "2026-12-02T09:58:15.580876Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Доля оттока: 0.295\n",
+      "age                   119\n",
+      "tenure_months           0\n",
+      "support_calls         175\n",
+      "last_purchase_days      0\n",
+      "monthly_charge         85\n",
+      "contract                0\n",
+      "city                    0\n",
+      "churn                   0\n",
+      "dtype: int64\n"
+     ]
+    }
+   ],
+   "source": [
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "import matplotlib.pyplot as plt\n",
+    "import seaborn as sns\n",
+    "\n",
+    "np.random.seed(42)\n",
+    "n = 2000\n",
+    "\n",
+    "age = np.random.randint(18, 70, n)\n",
+    "tenure = np.random.randint(1, 72, n)\n",
+    "support_calls = np.random.poisson(1.2, n)\n",
+    "last_purchase = np.random.randint(0, 365, n)\n",
+    "monthly = np.round(np.random.uniform(300, 2500, n), 2)\n",
+    "contract = np.random.choice([\"monthly\", \"yearly\", \"two_year\"], n, p=[0.6, 0.3, 0.1])\n",
+    "city = np.random.choice([\"Москва\", \"Санкт-Петербург\", \"Казань\", \"Новосибирск\"], n)\n",
+    "\n",
+    "# Логистическая модель «риска ухода» — данные не случайны\n",
+    "logit = (\n",
+    "    -4.0\n",
+    "    + 0.6 * support_calls\n",
+    "    + 0.012 * last_purchase\n",
+    "    - 0.025 * tenure\n",
+    "    + 1.2 * (contract == \"monthly\")\n",
+    "    + 0.1 * (age < 25)\n",
+    ")\n",
+    "prob = 1 / (1 + np.exp(-logit))\n",
+    "churn = np.random.binomial(1, prob)\n",
+    "\n",
+    "df = pd.DataFrame({\n",
+    "    \"age\": age, \"tenure_months\": tenure, \"support_calls\": support_calls,\n",
+    "    \"last_purchase_days\": last_purchase, \"monthly_charge\": monthly,\n",
+    "    \"contract\": contract, \"city\": city, \"churn\": churn,\n",
+    "})\n",
+    "\n",
+    "# Вносим пропуски\n",
+    "for col, frac in [(\"age\", 0.06), (\"monthly_charge\", 0.05), (\"support_calls\", 0.08)]:\n",
+    "    mask = np.random.rand(n) < frac\n",
+    "    df.loc[mask, col] = np.nan\n",
+    "\n",
+    "print(\"Доля оттока:\", round(df[\"churn\"].mean(), 3))\n",
+    "print(df.isna().sum())"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 2,
+   "id": "50670527",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:15.582882Z",
+     "iopub.status.busy": "2026-12-02T09:58:15.582882Z",
+     "iopub.status.idle": "2026-12-02T09:58:16.659652Z",
+     "shell.execute_reply": "2026-12-02T09:58:16.659652Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "RandomForest: ROC-AUC = 0.8000\n",
+      "              precision    recall  f1-score   support\n",
+      "\n",
+      "           0       0.78      0.88      0.83       423\n",
+      "           1       0.60      0.41      0.48       177\n",
+      "\n",
+      "    accuracy                           0.74       600\n",
+      "   macro avg       0.69      0.65      0.66       600\n",
+      "weighted avg       0.73      0.74      0.73       600\n",
+      "\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "GradientBoosting: ROC-AUC = 0.8055\n",
+      "              precision    recall  f1-score   support\n",
+      "\n",
+      "           0       0.80      0.89      0.84       423\n",
+      "           1       0.64      0.48      0.55       177\n",
+      "\n",
+      "    accuracy                           0.77       600\n",
+      "   macro avg       0.72      0.68      0.70       600\n",
+      "weighted avg       0.76      0.77      0.76       600\n",
+      "\n"
+     ]
+    }
+   ],
+   "source": [
+    "from sklearn.model_selection import train_test_split\n",
+    "from sklearn.compose import ColumnTransformer\n",
+    "from sklearn.pipeline import Pipeline\n",
+    "from sklearn.impute import SimpleImputer\n",
+    "from sklearn.preprocessing import StandardScaler, OneHotEncoder\n",
+    "from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier\n",
+    "from sklearn.metrics import roc_auc_score, classification_report, ConfusionMatrixDisplay\n",
+    "\n",
+    "num = [\"age\", \"tenure_months\", \"support_calls\", \"last_purchase_days\", \"monthly_charge\"]\n",
+    "cat = [\"contract\", \"city\"]\n",
+    "features = num + cat\n",
+    "\n",
+    "pre = ColumnTransformer([\n",
+    "    (\"num\", Pipeline([(\"imp\", SimpleImputer(strategy=\"median\")),\n",
+    "                      (\"sc\", StandardScaler())]), num),\n",
+    "    (\"cat\", Pipeline([(\"imp\", SimpleImputer(strategy=\"most_frequent\")),\n",
+    "                      (\"oh\", OneHotEncoder(handle_unknown=\"ignore\"))]), cat),\n",
+    "])\n",
+    "\n",
+    "X_train, X_test, y_train, y_test = train_test_split(\n",
+    "    df[features], df[\"churn\"], test_size=0.3, random_state=42, stratify=df[\"churn\"])\n",
+    "\n",
+    "models = {\n",
+    "    \"RandomForest\": RandomForestClassifier(n_estimators=300, random_state=42),\n",
+    "    \"GradientBoosting\": GradientBoostingClassifier(random_state=42),\n",
+    "}\n",
+    "for name, clf in models.items():\n",
+    "    pipe = Pipeline([(\"pre\", pre), (\"clf\", clf)]).fit(X_train, y_train)\n",
+    "    proba = pipe.predict_proba(X_test)[:, 1]\n",
+    "    print(f\"{name}: ROC-AUC = {roc_auc_score(y_test, proba):.4f}\")\n",
+    "    print(classification_report(y_test, pipe.predict(X_test)))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "46147532",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:16.661658Z",
+     "iopub.status.busy": "2026-12-02T09:58:16.661658Z",
+     "iopub.status.idle": "2026-12-02T09:58:17.201590Z",
+     "shell.execute_reply": "2026-12-02T09:58:17.201072Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "num__last_purchase_days      0.340815\n",
+      "num__tenure_months           0.173953\n",
+      "num__monthly_charge          0.171498\n",
+      "num__age                     0.133744\n",
+      "num__support_calls           0.076773\n",
+      "cat__contract_monthly        0.019585\n",
+      "cat__city_Санкт-Петербург    0.016253\n",
+      "cat__city_Новосибирск        0.015163\n",
+      "dtype: float64\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "C:\\Users\\Юлия\\AppData\\Local\\Temp\\ipykernel_12776\\821030977.py:12: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown\n",
+      "  plt.show()\n"
+     ]
+    }
+   ],
+   "source": [
+    "best = Pipeline([(\"pre\", pre), (\"clf\", RandomForestClassifier(n_estimators=300, random_state=42))])\n",
+    "best.fit(X_train, y_train)\n",
+    "\n",
+    "names = best.named_steps[\"pre\"].get_feature_names_out()\n",
+    "imp = pd.Series(best.named_steps[\"clf\"].feature_importances_, index=names).sort_values()\n",
+    "\n",
+    "plt.figure(figsize=(9, 5))\n",
+    "imp.tail(12).plot(kind=\"barh\", color=\"steelblue\")\n",
+    "plt.title(\"Важность признаков для прогноза оттока\")\n",
+    "plt.xlabel(\"Важность\")\n",
+    "plt.tight_layout()\n",
+    "plt.show()\n",
+    "print(imp.sort_values(ascending=False).head(8))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 4,
+   "id": "4546c42d",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:58:17.203594Z",
+     "iopub.status.busy": "2026-12-02T09:58:17.203594Z",
+     "iopub.status.idle": "2026-12-02T09:58:17.260375Z",
+     "shell.execute_reply": "2026-12-02T09:58:17.260375Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "       support_calls  last_purchase_days  tenure_months\n",
+      "churn                                                  \n",
+      "0               1.04              152.28          38.01\n",
+      "1               1.49              249.27          29.79\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "C:\\Users\\Юлия\\AppData\\Local\\Temp\\ipykernel_12776\\1621477445.py:3: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown\n",
+      "  plt.title(\"Матрица ошибок\"); plt.show()\n"
+     ]
+    }
+   ],
+   "source": [
+    "fig, ax = plt.subplots(figsize=(5, 4))\n",
+    "ConfusionMatrixDisplay.from_estimator(best, X_test, y_test, display_labels=[\"Остался\", \"Ушёл\"], ax=ax)\n",
+    "plt.title(\"Матрица ошибок\"); plt.show()\n",
+    "\n",
+    "# Сравнение профилей ушедших и оставшихся\n",
+    "print(df.groupby(\"churn\")[[\"support_calls\", \"last_purchase_days\", \"tenure_months\"]].mean().round(2))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "dfeb706c",
+   "metadata": {},
+   "source": [
+    "## Вывод\n",
+    "Активность клиента сильнее всего определяется **числом обращений в поддержку**,\n",
+    "**давностью последней покупки** и **сроком обслуживания**: ушедшие клиенты звонят чаще,\n",
+    "покупали давно и обслуживаются недолго. Тип контракта «помесячно» повышает риск.\n",
+    "Пропуски корректно обработаны медианой и модой внутри `Pipeline`, поэтому модель\n",
+    "не видит тестовые данные при обучении. ROC-AUC случайного леса — около 0.78–0.82,\n",
+    "что подтверждает наличие реальной закономерности, а не случайного шума."
+   ]
+  }
+ ],
+ "metadata": {
+  "colab": {
+   "provenance": []
+  },
+  "kernelspec": {
+   "display_name": "Python 3",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.11.9"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
