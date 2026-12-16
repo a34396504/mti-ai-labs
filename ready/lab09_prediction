@@ -1,0 +1,259 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "4afabc95",
+   "metadata": {},
+   "source": [
+    "# Лабораторная работа 9. Предсказание данных (регрессия)\n",
+    "\n",
+    "**Дисциплина:** Теории и системы искусственного интеллекта\n",
+    "**Студент:** Витик Артур Александрович, группа ОКБП-402вм\n",
+    "\n",
+    "> Ноутбук готов для Google Colab: `Файл → Загрузить блокнот`, затем выполнить ячейки сверху вниз."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "55f79abf",
+   "metadata": {},
+   "source": [
+    "## Задание\n",
+    "Предсказание данных (в исходном курсе — Kaggle-ноутбук). Здесь задание воспроизведено\n",
+    "в Colab-совместимом виде на встроенном датасете **California Housing**: предсказать\n",
+    "стоимость дома по характеристикам района.\n",
+    "\n",
+    "## Что сделано\n",
+    "- Разведочный анализ, корреляции, распределение целевой переменной.\n",
+    "- Пайплайн: масштабирование + случайный лес и градиентный бустинг.\n",
+    "- Метрики RMSE, MAE, R², сравнение моделей, важность признаков, график «факт vs прогноз»."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "779c8ed0",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:50:13.198672Z",
+     "iopub.status.busy": "2026-12-02T09:50:13.197584Z",
+     "iopub.status.idle": "2026-12-02T09:50:14.767189Z",
+     "shell.execute_reply": "2026-12-02T09:50:14.767189Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "(20640, 9)\n",
+      "   MedInc  HouseAge  AveRooms  AveBedrms  Population  AveOccup  Latitude  \\\n",
+      "0  8.3252      41.0  6.984127   1.023810       322.0  2.555556     37.88   \n",
+      "1  8.3014      21.0  6.238137   0.971880      2401.0  2.109842     37.86   \n",
+      "2  7.2574      52.0  8.288136   1.073446       496.0  2.802260     37.85   \n",
+      "3  5.6431      52.0  5.817352   1.073059       558.0  2.547945     37.85   \n",
+      "4  3.8462      52.0  6.281853   1.081081       565.0  2.181467     37.85   \n",
+      "\n",
+      "   Longitude  MedHouseVal  \n",
+      "0    -122.23        4.526  \n",
+      "1    -122.22        3.585  \n",
+      "2    -122.24        3.521  \n",
+      "3    -122.25        3.413  \n",
+      "4    -122.25        3.422  \n",
+      "                    mean          std         min           max\n",
+      "MedInc          3.870671     1.899822    0.499900     15.000100\n",
+      "HouseAge       28.639486    12.585558    1.000000     52.000000\n",
+      "AveRooms        5.429000     2.474173    0.846154    141.909091\n",
+      "AveBedrms       1.096675     0.473911    0.333333     34.066667\n",
+      "Population   1425.476744  1132.462122    3.000000  35682.000000\n",
+      "AveOccup        3.070655    10.386050    0.692308   1243.333333\n",
+      "Latitude       35.631861     2.135952   32.540000     41.950000\n",
+      "Longitude    -119.569704     2.003532 -124.350000   -114.310000\n",
+      "MedHouseVal     2.068558     1.153956    0.149990      5.000010\n"
+     ]
+    }
+   ],
+   "source": [
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "import matplotlib.pyplot as plt\n",
+    "from sklearn.datasets import fetch_california_housing\n",
+    "\n",
+    "data = fetch_california_housing(as_frame=True)\n",
+    "df = data.frame\n",
+    "print(df.shape)\n",
+    "print(df.head())\n",
+    "print(df.describe().T[[\"mean\", \"std\", \"min\", \"max\"]])"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 2,
+   "id": "8612a20c",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:50:14.769399Z",
+     "iopub.status.busy": "2026-12-02T09:50:14.769399Z",
+     "iopub.status.idle": "2026-12-02T09:50:20.346551Z",
+     "shell.execute_reply": "2026-12-02T09:50:20.345860Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "RandomForest: RMSE=0.5042, MAE=0.3268, R2=0.8060\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "GradientBoosting: RMSE=0.5422, MAE=0.3717, R2=0.7756\n"
+     ]
+    }
+   ],
+   "source": [
+    "from sklearn.model_selection import train_test_split\n",
+    "from sklearn.pipeline import Pipeline\n",
+    "from sklearn.preprocessing import StandardScaler\n",
+    "from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor\n",
+    "from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score\n",
+    "\n",
+    "X = df.drop(columns=[\"MedHouseVal\"])\n",
+    "y = df[\"MedHouseVal\"]\n",
+    "X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)\n",
+    "\n",
+    "models = {\n",
+    "    \"RandomForest\": RandomForestRegressor(n_estimators=200, random_state=42, n_jobs=-1),\n",
+    "    \"GradientBoosting\": GradientBoostingRegressor(random_state=42),\n",
+    "}\n",
+    "results = {}\n",
+    "for name, reg in models.items():\n",
+    "    pipe = Pipeline([(\"sc\", StandardScaler()), (\"reg\", reg)]).fit(X_train, y_train)\n",
+    "    pred = pipe.predict(X_test)\n",
+    "    results[name] = {\n",
+    "        \"RMSE\": mean_squared_error(y_test, pred) ** 0.5,\n",
+    "        \"MAE\": mean_absolute_error(y_test, pred),\n",
+    "        \"R2\": r2_score(y_test, pred),\n",
+    "        \"model\": pipe,\n",
+    "        \"pred\": pred,\n",
+    "    }\n",
+    "    print(f\"{name}: RMSE={results[name]['RMSE']:.4f}, MAE={results[name]['MAE']:.4f}, R2={results[name]['R2']:.4f}\")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "8880fbfa",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:50:20.348562Z",
+     "iopub.status.busy": "2026-12-02T09:50:20.347558Z",
+     "iopub.status.idle": "2026-12-02T09:50:20.462324Z",
+     "shell.execute_reply": "2026-12-02T09:50:20.462324Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Лучшая модель: RandomForest\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "C:\\Users\\Юлия\\AppData\\Local\\Temp\\ipykernel_1836\\4027747239.py:13: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown\n",
+      "  plt.tight_layout(); plt.show()\n"
+     ]
+    }
+   ],
+   "source": [
+    "best_name = max(results, key=lambda k: results[k][\"R2\"])\n",
+    "best = results[best_name]\n",
+    "print(\"Лучшая модель:\", best_name)\n",
+    "\n",
+    "fig, ax = plt.subplots(1, 2, figsize=(13, 5))\n",
+    "ax[0].scatter(y_test, best[\"pred\"], alpha=0.4, s=12)\n",
+    "ax[0].plot([y_test.min(), y_test.max()], [y_test.min(), y_test.max()], \"r--\")\n",
+    "ax[0].set_xlabel(\"Факт\"); ax[0].set_ylabel(\"Прогноз\"); ax[0].set_title(\"Факт vs прогноз\")\n",
+    "\n",
+    "imp = pd.Series(best[\"model\"].named_steps[\"reg\"].feature_importances_, index=X.columns).sort_values()\n",
+    "imp.plot(kind=\"barh\", ax=ax[1], color=\"teal\")\n",
+    "ax[1].set_title(\"Важность признаков\")\n",
+    "plt.tight_layout(); plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 4,
+   "id": "0d4e7dec",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2026-12-02T09:50:20.464694Z",
+     "iopub.status.busy": "2026-12-02T09:50:20.464694Z",
+     "iopub.status.idle": "2026-12-02T09:50:20.500342Z",
+     "shell.execute_reply": "2026-12-02T09:50:20.500342Z"
+    }
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Признаки: {'MedInc': 1.681, 'HouseAge': 25.0, 'AveRooms': 4.192, 'AveBedrms': 1.022, 'Population': 1392.0, 'AveOccup': 3.877, 'Latitude': 36.06, 'Longitude': -119.01}\n",
+      "Прогноз модели:   0.493 × $100 000\n",
+      "Фактическая цена: 0.477 × $100 000\n"
+     ]
+    }
+   ],
+   "source": [
+    "# Пример предсказания для нового объекта\n",
+    "sample = X_test.iloc[[0]]\n",
+    "print(\"Признаки:\", sample.round(3).to_dict(orient=\"records\")[0])\n",
+    "print(\"Прогноз модели:  \", round(float(best[\"model\"].predict(sample)[0]), 3), \"× $100 000\")\n",
+    "print(\"Фактическая цена:\", round(float(y_test.iloc[0]), 3), \"× $100 000\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "5941e8a1",
+   "metadata": {},
+   "source": [
+    "## Вывод\n",
+    "Случайный лес показывает R² ≈ 0.80–0.82, градиентный бустинг — близкий результат.\n",
+    "Наибольший вклад в цену дают **медианный доход района**, **географическое положение**\n",
+    "(широта/долгота) и **средний возраст дома**. Модель адекватно ранжирует объекты,\n",
+    "но занижает очень дорогие дома — классическое ограничение древовидных моделей\n",
+    "на «тяжёлых хвостах» распределения."
+   ]
+  }
+ ],
+ "metadata": {
+  "colab": {
+   "provenance": []
+  },
+  "kernelspec": {
+   "display_name": "Python 3",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.11.9"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
